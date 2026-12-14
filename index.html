@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<!-- Gamelan of the Sunken Bell - single-file browser rhythm game.
+Controls: W/A/S/D or arrow keys strike the four bronze kettles, Space strikes the center Gong Ageng, mouse/touch tap also works.
+Accessibility: unique shape + letter per lane (playable in grayscale), high-contrast toggle, latency calibration, English subtitles.
+AI disclosure: concept, design, code and key art created with Google Gemini (Hydrogen mode). Music is procedural WebAudio; no recorded voice, no external assets, zero dependencies. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gamelan of the Sunken Bell</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;padding:0;background:#050914;color:#eef4ff;font-family:Georgia,'Times New Roman',serif}
+#wrap{max-width:1280px;margin:0 auto;padding:10px}
+#stage{position:relative;width:100%;aspect-ratio:16/9;background:#0b132b;border:2px solid #b8860b;border-radius:14px;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.6)}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
+#hud{position:absolute;top:0;left:0;right:0;display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px 12px;font-family:Arial,sans-serif;font-size:14px;pointer-events:none}
+.pill{background:rgba(5,10,25,.72);border:1px solid rgba(255,183,3,.55);border-radius:999px;padding:5px 12px}
+#hud button,#hud input{pointer-events:auto}
+button{background:#14224a;color:#ffe9a8;border:1px solid #ffb703;border-radius:999px;padding:6px 14px;cursor:pointer;font-family:Arial,sans-serif}
+button:hover{background:#1d3270}
+#overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;background:radial-gradient(ellipse at 50% 35%,rgba(28,60,120,.55),rgba(3,6,18,.88) 75%)}
+#overlay h1{margin:0 0 6px;font-size:clamp(28px,5vw,58px);color:#ffb703;text-shadow:0 3px 18px rgba(255,133,0,.45);letter-spacing:1px}
+#overlay p{max-width:760px;line-height:1.5;margin:6px 0}
+.levels{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin:14px 0}
+.levels button{padding:10px 14px;border-radius:12px;max-width:210px}
+.levels button:disabled{opacity:.38;cursor:not-allowed}
+#subtitle{position:absolute;left:50%;transform:translateX(-50%);bottom:18px;max-width:86%;background:rgba(0,0,0,.68);border-radius:10px;padding:8px 16px;font-size:clamp(14px,2vw,20px);text-align:center;pointer-events:none}
+#grade{position:absolute;left:50%;top:34%;transform:translate(-50%,-50%);font-size:clamp(26px,4.5vw,52px);font-weight:bold;color:#ffe9a8;text-shadow:0 2px 16px #000;pointer-events:none;opacity:0;transition:opacity .15s}
+.small{font-size:13px;opacity:.85;font-family:Arial,sans-serif}
+</style>
+</head>
+<body>
+<div id="wrap">
+<div id="stage">
+<canvas id="game" width="1280" height="720"></canvas>
+<div id="hud">
+<span class="pill" id="score">Score 0</span>
+<span class="pill" id="combo">Combo x0</span>
+<span class="pill" id="tide">Harmonic Tide 20%</span>
+<span class="pill" id="discord">Discord 0%</span>
+<span class="pill" id="timer">Lunar --</span>
+<button id="menuBtn" type="button">Menu</button>
+<button id="muteBtn" type="button">Audio: ON</button>
+<button id="contrastBtn" type="button">High Contrast: OFF</button>
+<label class="pill">Offset <input id="offset" type="range" min="-200" max="200" value="0" step="10"> <span id="offsetVal">0ms</span></label>
+</div>
+<div id="grade"></div>
+<div id="subtitle">The sea remembers every song it swallowed.</div>
+<div id="overlay"></div>
+</div>
+<p class="small">Gamelan of the Sunken Bell - W/A/S/D or arrows = kettles, Space = Gong Ageng, tap/click works too. Strike each kettle exactly when a tidal ring reaches it. English subtitles throughout.</p>
+</div>
+<script>
+'use strict';
+
+var cv=document.getElementById('game'),ctx=cv.getContext('2d');
+var W=1280,H=720,CX=640,CY=380;
+var lanes=[{x:CX,y:150,key:'W',shape:'triangle',color:'#4cc9f0',freq:392},{x:1010,y:CY,key:'D',shape:'diamond',color:'#ffb703',freq:440},{x:CX,y:610,key:'S',shape:'square',color:'#fb8500',freq:494},{x:270,y:CY,key:'A',shape:'circle',color:'#e63946',freq:523},{x:CX,y:CY,key:'SPACE',shape:'octagon',color:'#ffe9a8',freq:98}];
+var levels=[
+{name:'1. Courtyard of the First Ripple',bpm:88,seconds:60,need:55,density:1,line:'Strike the bronze as the tide touches it, and the first courtyard will breathe again.'},
+{name:'2. The Whispering Bamboo Weir',bpm:96,seconds:65,need:60,density:1.25,line:'The bamboo weir hums a second rhythm. Listen for the space between waves.'},
+{name:'3. Hall of Twin Mirrors',bpm:104,seconds:70,need:65,density:1.5,line:'Twin mirrors answer every note twice. Keep your heart on the true reflection.'},
+{name:'4. Caldera of the Ash-Tide',bpm:114,seconds:75,need:70,density:1.8,line:'Ash rides the tide now. Do not chase the fire; conduct it.'},
+{name:'5. The Sunken Bell of Segara',bpm:124,seconds:90,need:75,density:2.1,line:'Ring the Sunken Bell of Segara, and let the whole archipelago rise into the sun.'}];
+var state='menu',level=0,unlocked=parseInt(localStorage.getItem('gamelanUnlocked')||'1',10),score=0,combo=0,best=0,tide=20,discord=0,timeLeft=0,notes=[],particles=[],spawnTimer=0,beat=0,lastTs=0,muted=false,contrast=false,offsetMs=0,freePlay=false,flash=[0,0,0,0,0];
+var AC=null,master=null,filter=null;
+function audio(){if(AC){if(AC.state==='suspended')AC.resume();return;}
+var C=window.AudioContext||window.webkitAudioContext;if(!C)return;AC=new C();filter=AC.createBiquadFilter();filter.type='lowpass';filter.frequency.value=900;master=AC.createGain();master.gain.value=muted?0:0.8;filter.connect(master);master.connect(AC.destination);}
+function tone(freq,dur,vol,type){if(!AC||muted)return;var t=AC.currentTime,o=AC.createOscillator(),g=AC.createGain(),o2=AC.createOscillator(),g2=AC.createGain();o.type=type||'sine';o.frequency.value=freq;o2.type='sine';o2.frequency.value=freq*2.76;g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(0.0001,t+dur);g2.gain.setValueAtTime(vol*0.35,t);g2.gain.exponentialRampToValueAtTime(0.0001,t+dur*0.5);o.connect(g);o2.connect(g2);g.connect(filter);g2.connect(filter);o.start(t);o2.start(t);o.stop(t+dur);o2.stop(t+dur);}
+function drum(){if(!AC||muted)return;var t=AC.currentTime,len=AC.sampleRate*0.12,buf=AC.createBuffer(1,len,AC.sampleRate),d=buf.getChannelData(0),i;for(i=0;i<len;i++)d[i]=(Math.random()*2-1)*(1-i/len);var s=AC.createBufferSource();s.buffer=buf;var g=AC.createGain();g.gain.value=0.18;var f=AC.createBiquadFilter();f.type='bandpass';f.frequency.value=900;s.connect(f);f.connect(g);g.connect(filter);s.start(t);}
+function subtitle(t){document.getElementById('subtitle').textContent=t;}
+function grade(t,color){var g=document.getElementById('grade');g.textContent=t;g.style.color=color||'#ffe9a8';g.style.opacity=1;setTimeout(function(){g.style.opacity=0;},650);}
+function hud(){document.getElementById('score').textContent='Score '+score;document.getElementById('combo').textContent='Combo x'+combo;document.getElementById('tide').textContent='Harmonic Tide '+Math.round(tide)+'%';document.getElementById('discord').textContent='Discord '+Math.round(discord)+'%';document.getElementById('timer').textContent=state==='playing'?('Lunar '+Math.ceil(timeLeft)+'s'):'Lunar --';if(filter)filter.frequency.value=500+tide*28;}
+
+function showMenu(){state='menu';notes=[];var o=document.getElementById('overlay');o.style.display='flex';var h='<h1>Gamelan of the Sunken Bell</h1><p>Conduct a submerged Indonesian bronze orchestra and raise five sunken temple courtyards from the sea. Strike each kettle exactly when a tidal ring reaches it. W/A/S/D or arrows, Space for the Gong Ageng, tap or click works too.</p><div class="levels">';for(var i=0;i<levels.length;i++){h+='<button data-level="'+i+'" '+(i<unlocked?'':'disabled')+'>'+levels[i].name+'<br><span class="small">'+levels[i].bpm+' BPM - raise the Tide to '+levels[i].need+'%</span></button>';}h+='</div>';if(unlocked>1)h+='<button id="freeBtn">Improvisation Shrine (free play)</button>';h+='<p class="small">Shapes and letters mark every lane, so the game is playable in grayscale. Sound starts after your first tap or key press.</p>';o.innerHTML=h;var bs=o.querySelectorAll('[data-level]');for(var j=0;j<bs.length;j++){bs[j].onclick=function(){startLevel(parseInt(this.getAttribute('data-level'),10),false);};}var fb=document.getElementById('freeBtn');if(fb)fb.onclick=function(){startLevel(0,true);};subtitle('The sea remembers every song it swallowed.');hud();}
+function startLevel(i,free){audio();level=i;freePlay=free;state='playing';score=0;combo=0;best=0;tide=20;discord=0;notes=[];particles=[];spawnTimer=0.6;beat=0;timeLeft=free?9999:levels[i].seconds;document.getElementById('overlay').style.display='none';subtitle(free?'Improvise freely, Conductor. The shrine is listening.':levels[i].line);hud();}
+function endLevel(win){state='ended';var rank=tide>=90?'Ancestral':tide>=75?'Gilded':tide>=60?'Silver':'Bronze';if(win&&!freePlay&&level+2>unlocked){unlocked=Math.min(5,level+2);localStorage.setItem('gamelanUnlocked',String(unlocked));}var o=document.getElementById('overlay');o.style.display='flex';o.innerHTML='<h1>'+(win?'The Sanctuary Rises':'The Tide Recedes')+'</h1><p>'+(win?'Bronze sings above the waves once more.':'The courtyard sinks back into blue silence. Breathe, and conduct again.')+'</p><p>Score '+score+' - Best combo x'+best+' - Harmonic Tide '+Math.round(tide)+'% - Purity Rank: '+rank+'</p><div class="levels"><button id="retryBtn">Play again</button>'+(win&&level<4&&!freePlay?'<button id="nextBtn">Next sanctuary</button>':'')+'<button id="menuBtn2">Menu</button></div>';document.getElementById('retryBtn').onclick=function(){startLevel(level,freePlay);};var nb=document.getElementById('nextBtn');if(nb)nb.onclick=function(){startLevel(level+1,false);};document.getElementById('menuBtn2').onclick=showMenu;subtitle(win?'You raised a temple with rhythm alone.':'Even the sea rests between songs.');hud();}
+function burst(x,y,color,n){for(var i=0;i<n;i++){var a=Math.random()*Math.PI*2,s=40+Math.random()*160;particles.push({x:x,y:y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-40,life:0.9,color:color});}}
+function strike(lane){audio();flash[lane]=1;var L=lanes[lane];if(state!=='playing'){tone(L.freq,lane===4?2.4:1.2,lane===4?0.5:0.28);burst(L.x,L.y,L.color,10);return;}
+var bestNote=null,bestErr=1e9,i;for(i=0;i<notes.length;i++){var n=notes[i];if(n.lane!==lane||n.hit)continue;var err=Math.abs(n.r-n.targetR);if(err<bestErr){bestErr=err;bestNote=n;}}
+var win=26+offsetMs*0.05;if(bestNote&&bestErr<=Math.max(14,win)){bestNote.hit=true;var g,pts;if(bestErr<=9){g='HARMONIC';pts=300;tide+=3.2;}else if(bestErr<=17){g='RESONANT';pts=200;tide+=2.1;}else{g='RIPPLE';pts=100;tide+=1.1;}combo++;best=Math.max(best,combo);score+=pts+combo*5;discord=Math.max(0,discord-2);grade(g,L.color);tone(L.freq,lane===4?2.6:1.4,lane===4?0.55:0.32);if(combo%8===0)drum();burst(L.x,L.y,L.color,22);}
+else{combo=0;discord+=4;tide=Math.max(0,tide-1.2);grade('MISS','#9fb4d8');tone(L.freq*0.94,0.5,0.12,'triangle');}
+tide=Math.min(100,tide);hud();}
+
+function spawn(){var lv=levels[level];beat++;var lane;if(beat%8===0)lane=4;else lane=Math.floor(Math.random()*4);var L=lanes[lane];var dist=Math.hypot(L.x-CX,L.y-CY);notes.push({lane:lane,r:lane===4?10:20,targetR:lane===4?95:dist,speed:lane===4?70:dist/2.4,hit:false,missed:false});if(lv.density>1.4&&Math.random()<0.35){var lane2=Math.floor(Math.random()*4);if(lane2!==lane){var L2=lanes[lane2];var d2=Math.hypot(L2.x-CX,L2.y-CY);notes.push({lane:lane2,r:20,targetR:d2,speed:d2/2.4,hit:false,missed:false});}}}
+function update(dt){for(var i=0;i<5;i++)flash[i]=Math.max(0,flash[i]-dt*3);for(var p=particles.length-1;p>=0;p--){var q=particles[p];q.x+=q.vx*dt;q.y+=q.vy*dt;q.vy+=120*dt;q.life-=dt;if(q.life<=0)particles.splice(p,1);}
+if(state!=='playing')return;if(!freePlay){timeLeft-=dt;if(timeLeft<=0){timeLeft=0;hud();endLevel(tide>=levels[level].need);return;}}
+spawnTimer-=dt;var interval=60/levels[level].bpm/levels[level].density;if(spawnTimer<=0){spawn();spawnTimer=interval;}
+for(var n=notes.length-1;n>=0;n--){var note=notes[n];note.r+=note.speed*dt;if(!note.hit&&!note.missed&&note.r>note.targetR+34){note.missed=true;combo=0;discord+=5;tide=Math.max(0,tide-1.5);grade('MISS','#9fb4d8');hud();}if(note.hit||note.r>note.targetR+90)notes.splice(n,1);}
+if(discord>=100&&!freePlay){endLevel(false);return;}hud();}
+function shapePath(shape,x,y,r){ctx.beginPath();var i,a;if(shape==='circle'){ctx.arc(x,y,r,0,Math.PI*2);}
+else if(shape==='triangle'){for(i=0;i<3;i++){a=-Math.PI/2+i*Math.PI*2/3;if(i===0)ctx.moveTo(x+Math.cos(a)*r,y+Math.sin(a)*r);else ctx.lineTo(x+Math.cos(a)*r,y+Math.sin(a)*r);}ctx.closePath();}
+else if(shape==='diamond'){ctx.moveTo(x,y-r);ctx.lineTo(x+r,y);ctx.lineTo(x,y+r);ctx.lineTo(x-r,y);ctx.closePath();}
+else if(shape==='square'){ctx.rect(x-r*0.82,y-r*0.82,r*1.64,r*1.64);}
+else{for(i=0;i<8;i++){a=i*Math.PI/4+Math.PI/8;if(i===0)ctx.moveTo(x+Math.cos(a)*r,y+Math.sin(a)*r);else ctx.lineTo(x+Math.cos(a)*r,y+Math.sin(a)*r);}ctx.closePath();}}
+function temple(x,y,s,color){ctx.fillStyle=color;var i;for(i=0;i<5;i++){var w=s*(1-i*0.16),h=s*0.22;ctx.fillRect(x-w/2,y-i*h-h,w,h*0.92);}ctx.beginPath();ctx.moveTo(x-s*0.16,y-s*1.1);ctx.lineTo(x,y-s*1.45);ctx.lineTo(x+s*0.16,y-s*1.1);ctx.closePath();ctx.fill();}
+function draw(ts){var t=ts/1000;var g=ctx.createLinearGradient(0,0,0,H);if(contrast){g.addColorStop(0,'#000');g.addColorStop(1,'#001a33');}else{g.addColorStop(0,'#123a6e');g.addColorStop(0.55,'#0b132b');g.addColorStop(1,'#050914');}ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+ctx.save();ctx.globalAlpha=0.16;ctx.fillStyle='#bfe9ff';for(var i=0;i<6;i++){var x=140+i*200+Math.sin(t*0.4+i)*24;ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x+70,0);ctx.lineTo(x+210,H);ctx.lineTo(x+40,H);ctx.closePath();ctx.fill();}ctx.restore();
+temple(150,690,190,'rgba(10,24,52,0.9)');temple(1130,690,190,'rgba(10,24,52,0.9)');temple(360,710,130,'rgba(8,18,42,0.85)');temple(920,710,130,'rgba(8,18,42,0.85)');
+ctx.strokeStyle='rgba(255,183,3,0.35)';ctx.lineWidth=2;ctx.beginPath();ctx.ellipse(CX,CY+8,470,300,0,0,Math.PI*2);ctx.stroke();ctx.beginPath();ctx.ellipse(CX,CY+8,360,225,0,0,Math.PI*2);ctx.stroke();
+for(var n=0;n<notes.length;n++){var note=notes[n],L=lanes[note.lane];var a=note.lane===4?1:Math.atan2(L.y-CY,L.x-CX);var nx=note.lane===4?CX:CX+Math.cos(a)*note.r,ny=note.lane===4?CY:CY+Math.sin(a)*note.r;ctx.strokeStyle=L.color;ctx.lineWidth=4;ctx.globalAlpha=0.9;ctx.beginPath();ctx.arc(nx,ny,note.lane===4?note.r:34,0,Math.PI*2);ctx.stroke();ctx.globalAlpha=1;}
+for(var j=0;j<lanes.length;j++){var lane=lanes[j],r=j===4?88:56;var glow=flash[j];ctx.save();ctx.shadowColor=lane.color;ctx.shadowBlur=18+glow*42;var rg=ctx.createRadialGradient(lane.x-14,lane.y-16,8,lane.x,lane.y,r);rg.addColorStop(0,'#fff3c4');rg.addColorStop(0.45,lane.color);rg.addColorStop(1,'#5a3a08');ctx.fillStyle=rg;ctx.beginPath();ctx.arc(lane.x,lane.y,r,0,Math.PI*2);ctx.fill();ctx.restore();ctx.strokeStyle=contrast?'#fff':'rgba(255,233,168,0.9)';ctx.lineWidth=3;ctx.beginPath();ctx.arc(lane.x,lane.y,r,0,Math.PI*2);ctx.stroke();ctx.beginPath();ctx.arc(lane.x,lane.y,r*0.62,0,Math.PI*2);ctx.stroke();ctx.fillStyle='rgba(20,12,2,0.85)';shapePath(lane.shape,lane.x,lane.y,r*0.34);ctx.fill();ctx.fillStyle='#fff';ctx.font='bold '+(j===4?17:20)+'px Arial';ctx.textAlign='center';ctx.fillText(lane.key,lane.x,lane.y+r+26);}
+for(var p=0;p<particles.length;p++){var q=particles[p];ctx.globalAlpha=Math.max(0,q.life);ctx.fillStyle=q.color;ctx.beginPath();ctx.arc(q.x,q.y,4,0,Math.PI*2);ctx.fill();}ctx.globalAlpha=1;
+ctx.fillStyle='rgba(255,255,255,0.75)';for(var b=0;b<40;b++){var bx=(b*173)%W,by=H-((t*22+b*67)%H);ctx.beginPath();ctx.arc(bx,by,2+(b%3),0,Math.PI*2);ctx.fill();}}
+
+function loop(ts){var dt=Math.min(0.05,(ts-lastTs)/1000||0);lastTs=ts;update(dt);draw(ts);requestAnimationFrame(loop);}
+var keyMap={KeyW:0,ArrowUp:0,KeyD:1,ArrowRight:1,KeyS:2,ArrowDown:2,KeyA:3,ArrowLeft:3,Space:4};
+document.addEventListener('keydown',function(e){if(e.code in keyMap){e.preventDefault();if(!e.repeat)strike(keyMap[e.code]);}});
+cv.addEventListener('pointerdown',function(e){var r=cv.getBoundingClientRect();var x=(e.clientX-r.left)*W/r.width,y=(e.clientY-r.top)*H/r.height;var bestLane=4,bestD=1e9;for(var i=0;i<lanes.length;i++){var d=Math.hypot(x-lanes[i].x,y-lanes[i].y);if(d<bestD){bestD=d;bestLane=i;}}strike(bestLane);});
+document.getElementById('menuBtn').onclick=function(){audio();showMenu();};
+document.getElementById('muteBtn').onclick=function(){audio();muted=!muted;this.textContent=muted?'Audio: OFF':'Audio: ON';if(master)master.gain.value=muted?0:0.8;};
+document.getElementById('contrastBtn').onclick=function(){contrast=!contrast;this.textContent=contrast?'High Contrast: ON':'High Contrast: OFF';};
+document.getElementById('offset').oninput=function(){offsetMs=parseInt(this.value,10);document.getElementById('offsetVal').textContent=offsetMs+'ms';};
+showMenu();requestAnimationFrame(loop);
+</script>
+</body>
+</html>
